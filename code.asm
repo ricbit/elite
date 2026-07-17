@@ -487,18 +487,18 @@ ID_BACKSPACE                     equ     00004h    ; Goatsoup token 4: delete la
 ID_CAPS_ON                       equ     00005h    ; Goatsoup token 5: capitalise next word (DESC_TOK_CAPS_ON)
 ID_CAPS_OFF                      equ     00006h    ; Goatsoup token 6: clear caps (DESC_TOK_CAPS_OFF)
 ID_FAME                          equ     00080h    ; Goatsoup token 80h: expand GOATSOUP_PHRASES phrase group
-ID_SFX_SET_SEQPTR                equ     07AAEh    ; SFX cmd 0 entry: set the SFX_SEQ_PTR word (2 param bytes)
-ID_SFX_SET_DONEFLAG              equ     07AB0h    ; SFX cmd 1 entry: set SFX_DONEFLAG_PTR (2 param bytes)
-ID_SFX_TONE                      equ     07AB2h    ; SFX cmd 2 entry: set PSG tone period (2 param bytes)
-ID_SFX_VOLUME                    equ     07AB4h    ; SFX cmd 3 entry: set channel amplitude (1 param byte)
-ID_SFX_DURATION                  equ     07AB6h    ; SFX cmd 4 entry: set SFX_DURATION (1 param byte)
-ID_SFX_SET_MODE                  equ     07AB8h    ; SFX cmd 5 entry: set SFX_MODE (1 param byte)
-ID_SFX_SET_STEP_COUNT            equ     07ABAh    ; SFX cmd 6 entry: set SFX_STEP_COUNT (1 param byte)
-ID_SFX_JUMP                      equ     07ABCh    ; SFX cmd 7 entry: pop+jp(hl) - ends stream, bytes after run as code
-ID_SFX_MIXER                     equ     07ABEh    ; SFX cmd 8 entry: set PSG mixer reg7 from channel mask (0 param bytes)
-ID_SFX_ENVELOPE                  equ     07AC0h    ; SFX cmd 9 entry: load PSG envelope regs 0Bh-0Dh (3 param bytes)
-ID_SFX_NOISE                     equ     07AC2h    ; SFX cmd 10 entry: set PSG noise period reg6 (1 param byte)
-ID_SFX_SET_UNUSED_FLAG           equ     07AC4h    ; SFX cmd 11 entry: set SFX_UNUSED_FLAG (0 param bytes)
+ID_SFX_SET_SEQPTR                equ     00000h    ; SFX opcode 0: set the SFX_SEQ_PTR word (2 param bytes)
+ID_SFX_SET_DONEFLAG              equ     00001h    ; SFX opcode 1: set SFX_DONEFLAG_PTR (2 param bytes)
+ID_SFX_TONE                      equ     00002h    ; SFX opcode 2: set PSG tone period (2 param bytes)
+ID_SFX_VOLUME                    equ     00003h    ; SFX opcode 3: set channel amplitude (1 param byte)
+ID_SFX_DURATION                  equ     00004h    ; SFX opcode 4: set SFX_DURATION (1 param byte)
+ID_SFX_SET_MODE                  equ     00005h    ; SFX opcode 5: set SFX_MODE (1 param byte)
+ID_SFX_SET_STEP_COUNT            equ     00006h    ; SFX opcode 6: set SFX_STEP_COUNT (1 param byte)
+ID_SFX_JUMP                      equ     00007h    ; SFX opcode 7: pop+jp(hl) - ends stream, bytes after run as code
+ID_SFX_MIXER                     equ     00008h    ; SFX opcode 8: set PSG mixer reg7 from channel mask (0 param bytes)
+ID_SFX_ENVELOPE                  equ     00009h    ; SFX opcode 9: load PSG envelope regs 0Bh-0Dh (3 param bytes)
+ID_SFX_NOISE                     equ     0000Ah    ; SFX opcode 10: set PSG noise period reg6 (1 param byte)
+ID_SFX_SET_UNUSED_FLAG           equ     0000Bh    ; SFX opcode 11: set SFX_UNUSED_FLAG (0 param bytes)
 ID_INTENSITY                     equ     00081h    ; Goatsoup token 81h: expand GS_INTENSITY phrase group
 ID_SIZE_ADJ                      equ     00082h    ; Goatsoup token 82h: expand GS_SIZE_ADJ phrase group
 ID_LANDSCAPE                     equ     00083h    ; Goatsoup token 83h: expand GS_LANDSCAPE phrase group
@@ -833,78 +833,73 @@ BDOS_WRABS                       equ     00030h    ; BDOS 30h _WRABS — absolut
                 db      cos, sin
         endm
 
-        ; one SFX bytecode opcode: the SFX_COMMAND_TABLE index (table offset >> 1)
-        macro SFX_COMMAND id
-                db      (id - SFX_COMMAND_TABLE) >> 1
-        endm
-
         ; SFX cmd 0: set the SFX_SEQ_PTR word (opcode + 16-bit pointer)
         macro SFX_SET_SEQPTR ptr
-                db      (ID_SFX_SET_SEQPTR - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_SET_SEQPTR
                 dw      ptr
         endm
 
         ; SFX cmd 1: set SFX_DONEFLAG_PTR (opcode + 16-bit pointer)
         macro SFX_SET_DONEFLAG ptr
-                db      (ID_SFX_SET_DONEFLAG - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_SET_DONEFLAG
                 dw      ptr
         endm
 
         ; SFX cmd 2: set PSG tone period (opcode + fine,coarse bytes)
         macro SFX_SET_TONE fine, coarse
-                db      (ID_SFX_TONE - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_TONE
                 db      fine, coarse
         endm
 
         ; SFX cmd 3: set channel amplitude (opcode + volume byte)
         macro SFX_SET_VOLUME vol
-                db      (ID_SFX_VOLUME - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_VOLUME
                 db      vol
         endm
 
         ; SFX cmd 4: set SFX_DURATION (opcode + duration byte)
         macro SFX_SET_DURATION dur
-                db      (ID_SFX_DURATION - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_DURATION
                 db      dur
         endm
 
         ; SFX cmd 5: set SFX_MODE (opcode + mode byte)
         macro SFX_SET_MODE mode
-                db      (ID_SFX_SET_MODE - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_SET_MODE
                 db      mode
         endm
 
         ; SFX cmd 6: set SFX_STEP_COUNT (opcode + value byte)
         macro SFX_SET_STEP_COUNT val
-                db      (ID_SFX_SET_STEP_COUNT - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_SET_STEP_COUNT
                 db      val
         endm
 
         ; SFX cmd 7: pop+jp(hl), ends the stream; bytes after run as code (opcode only)
         macro SFX_JUMP
-                db      (ID_SFX_JUMP - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_JUMP
         endm
 
         ; SFX cmd 8: set PSG mixer reg7 from the channel mask (opcode only)
         macro SFX_SET_MIXER
-                db      (ID_SFX_MIXER - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_MIXER
         endm
 
         ; SFX cmd 9: load PSG envelope regs 0Bh-0Dh (opcode + 3 bytes)
         macro SFX_SET_ENVELOPE a, b, c
-                db      (ID_SFX_ENVELOPE - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_ENVELOPE
                 db      a, b, c
         endm
 
         ; SFX cmd 10: set PSG noise period reg6 (opcode + period byte)
         macro SFX_SET_NOISE period
-                db      (ID_SFX_NOISE - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_NOISE
                 db      period
         endm
 
         ; SFX cmd 11: set SFX_UNUSED_FLAG (opcode only; the byte is never read)
         macro SFX_SET_UNUSED_FLAG
-                db      (ID_SFX_SET_UNUSED_FLAG - SFX_COMMAND_TABLE) >> 1
+                db      ID_SFX_SET_UNUSED_FLAG
         endm
 
         ; view-sound voice record: phrase-list pointer + initial amplitude
