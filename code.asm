@@ -499,6 +499,7 @@ ID_SFX_MIXER                     equ     00008h    ; SFX opcode 8: set PSG mixer
 ID_SFX_ENVELOPE                  equ     00009h    ; SFX opcode 9: load PSG envelope regs 0Bh-0Dh (3 param bytes)
 ID_SFX_NOISE                     equ     0000Ah    ; SFX opcode 10: set PSG noise period reg6 (1 param byte)
 ID_SFX_SET_UNUSED_FLAG           equ     0000Bh    ; SFX opcode 11: set SFX_UNUSED_FLAG (0 param bytes)
+Z80_JP                           equ     000C3h    ; `jp nn` opcode byte: INSTALL_VECTORS writes it into each page-0 slot
 ID_INTENSITY                     equ     00081h    ; Goatsoup token 81h: expand GS_INTENSITY phrase group
 ID_SIZE_ADJ                      equ     00082h    ; Goatsoup token 82h: expand GS_SIZE_ADJ phrase group
 ID_LANDSCAPE                     equ     00083h    ; Goatsoup token 83h: expand GS_LANDSCAPE phrase group
@@ -812,6 +813,21 @@ BDOS_WRABS                       equ     00030h    ; BDOS 30h _WRABS — absolut
                 ld reg,addr
         endm
 
+        ; VDP write-address latch, low byte (out to the 99h control port first)
+        macro LOAD_LOW_VRAM_WRITE reg, addr
+                ld reg,low addr
+        endm
+
+        ; VDP write-address latch, high byte + the 4000h write flag (out second)
+        macro LOAD_HIGH_VRAM_WRITE reg, addr
+                ld reg,high (4000h + addr)
+        endm
+
+        ; VDP register-select byte (80h | reg number), out to 99h after the value
+        macro LOAD_VDP_REGISTER reg, n
+                ld reg,80h + n
+        endm
+
         ; --- object spawn templates: LOCAL_* position, then ORIENT rows 0-1 ---
         macro LOCAL_POSITION x, y, z
                 dw      x, y, z
@@ -845,10 +861,10 @@ BDOS_WRABS                       equ     00030h    ; BDOS 30h _WRABS — absolut
                 dw      ptr
         endm
 
-        ; SFX cmd 2: set PSG tone period (opcode + fine,coarse bytes)
-        macro SFX_SET_TONE fine, coarse
+        ; SFX cmd 2: set PSG tone period (opcode + 16-bit period, fine byte first)
+        macro SFX_SET_TONE period
                 db      ID_SFX_TONE
-                db      fine, coarse
+                dw      period
         endm
 
         ; SFX cmd 3: set channel amplitude (opcode + volume byte)
@@ -885,10 +901,11 @@ BDOS_WRABS                       equ     00030h    ; BDOS 30h _WRABS — absolut
                 db      ID_SFX_MIXER
         endm
 
-        ; SFX cmd 9: load PSG envelope regs 0Bh-0Dh (opcode + 3 bytes)
-        macro SFX_SET_ENVELOPE a, b, c
+        ; SFX cmd 9: load PSG envelope: 16-bit period (regs 0Bh/0Ch) + shape (0Dh)
+        macro SFX_SET_ENVELOPE period, shape
                 db      ID_SFX_ENVELOPE
-                db      a, b, c
+                dw      period
+                db      shape
         endm
 
         ; SFX cmd 10: set PSG noise period reg6 (opcode + period byte)
@@ -1075,10 +1092,8 @@ CODE_HEADER:
 CODE_START:
         ; Main entry: set stack, init the game, fall into MAIN_LOOP
         ; CODE.COM is loaded at CODE_HEADER with SP = SHIP_BLUEPRINT_TABLE (from the
-        ; loader header at
-        ; 0102h/0104h). INIT_GAME wipes the SCREEN_BUFFER RAM and installs jump vectors;
-        ; the
-        ; code then never returns, looping in MAIN_LOOP.
+        ; loader header at 0102h/0104h). INIT_GAME wipes the SCREEN_BUFFER RAM and
+        ; installs jump vectors; the code then never returns, looping in MAIN_LOOP.
         ld      sp,SHIP_BLUEPRINT_TABLE                        ;#0106: 31 57 A8
         call    INIT_GAME                                      ;#0109: CD 9F 6F
 MAIN_LOOP:
@@ -1089,8 +1104,7 @@ MAIN_LOOP_TICK:
         ; FRAME_COUNTER ticks each pass. DOCKED gates a one-time call to the
         ; routine at 13FDh. If VIEW_CHANGE_PENDING is clear, loop straight
         ; back; otherwise clear WARNING_LEVEL/VIEW_MODE, run RESET_SOUND_CHANNELS, and
-        ; unless
-        ; CURRENT_VIEW==3 call INIT_SCREEN-area code, then clear the flag.
+        ; unless CURRENT_VIEW==3 call INIT_SCREEN-area code, then clear the flag.
         ld      hl,(FRAME_COUNTER)                             ;#010F: 2A 46 F7
         inc     hl                                             ;#0112: 23
         ld      (FRAME_COUNTER),hl                             ;#0113: 22 46 F7
@@ -3158,7 +3172,7 @@ RESET_FRAME_STATE:
         ld      a,1                                            ;#1C5D: 3E 01
         ; Write VDP register 7 = 01h (87h = 80h|07h): text colour 0, backdrop colour 1.
         out     (99h),a                                        ;#1C5F: D3 99
-        ld      a,87h                                          ;#1C61: 3E 87
+        LOAD_VDP_REGISTER a, 7                                 ;#1C61: 3E 87
         out     (99h),a                                        ;#1C63: D3 99
         ei                                                     ;#1C65: FB
         xor     a                                              ;#1C66: AF
@@ -3176,10 +3190,9 @@ RESET_FRAME_STATE:
         res     0,(hl)                                         ;#1C83: CB 86
         ld      hl,VIEW_SOUND_DATA                             ;#1C85: 21 E4 7A
         ; Rebuild the view from a display-list script at SHIP_SPAWN_MAIN (or
-        ; SHIP_SPAWN_ALT when
-        ; VIEW_MODE==10h). RESET_FRAME_SCRIPT_LOOP walks the script via
-        ; SCREEN_SCRIPT_PTR, dispatching each byte (helpers SETUP_SOUND_VOICES/
-        ; SPAWN_SCENE_SHIPS/SCRIPT_FILL_VRAM) until a
+        ; SHIP_SPAWN_ALT when VIEW_MODE==10h). RESET_FRAME_SCRIPT_LOOP walks the
+        ; script via SCREEN_SCRIPT_PTR, dispatching each byte
+        ; (helpers SETUP_SOUND_VOICES/ SPAWN_SCENE_SHIPS/SCRIPT_FILL_VRAM) until a
         ; 0 terminator. Those helpers are followed in a later cycle.
         call    SETUP_SOUND_VOICES                             ;#1C88: CD 03 76
 RESET_FRAME_SCRIPT_LOOP:
@@ -7984,17 +7997,17 @@ FAST_CLEAR_BUFFER_LOOP:
 
 BLIT_RLE_SCREEN:
         ; Decode COCKPIT.DAT: RLE stream 1 to VRAM 0000h, stream 2 to 2000h
-        ld      a,0                                            ;#390E: 3E 00
+        LOAD_LOW_VRAM_WRITE a, 0h                              ;#390E: 3E 00
         di                                                     ;#3910: F3
         out     (99h),a                                        ;#3911: D3 99
-        ld      a,40h                                          ;#3913: 3E 40
+        LOAD_HIGH_VRAM_WRITE a, 0h                             ;#3913: 3E 40
         out     (99h),a                                        ;#3915: D3 99
         ei                                                     ;#3917: FB
         call    VRAM_BLIT_RLE                                  ;#3918: CD 28 39
-        ld      a,0                                            ;#391B: 3E 00
+        LOAD_LOW_VRAM_WRITE a, 2000h                           ;#391B: 3E 00
         di                                                     ;#391D: F3
         out     (99h),a                                        ;#391E: D3 99
-        ld      a,60h                                          ;#3920: 3E 60
+        LOAD_HIGH_VRAM_WRITE a, 2000h                          ;#3920: 3E 60
         out     (99h),a                                        ;#3922: D3 99
         ei                                                     ;#3924: FB
         jp      VRAM_BLIT_RLE                                  ;#3925: C3 28 39
@@ -8054,10 +8067,10 @@ SET_REDRAW:
         push    hl                                             ;#3957: E5
         ld      a,0FFh                                         ;#3958: 3E FF
         ld      (REDRAW_FLAG),a                                ;#395A: 32 9E EF
-        ld      a,18h                                          ;#395D: 3E 18
+        LOAD_LOW_VRAM_WRITE a, 1618h                           ;#395D: 3E 18
         di                                                     ;#395F: F3
         out     (99h),a                                        ;#3960: D3 99
-        ld      a,56h                                          ;#3962: 3E 56
+        LOAD_HIGH_VRAM_WRITE a, 1618h                          ;#3962: 3E 56
         out     (99h),a                                        ;#3964: D3 99
         ei                                                     ;#3966: FB
         ld      bc,0D0h                                        ;#3967: 01 D0 00
@@ -8067,10 +8080,10 @@ SET_REDRAW:
         ld      (REDRAW_FLAG),a                                ;#3970: 32 9E EF
         ld      a,0FFh                                         ;#3973: 3E FF
         ld      (REDRAW_FLAG),a                                ;#3975: 32 9E EF
-        ld      a,18h                                          ;#3978: 3E 18
+        LOAD_LOW_VRAM_WRITE a, 3618h                           ;#3978: 3E 18
         di                                                     ;#397A: F3
         out     (99h),a                                        ;#397B: D3 99
-        ld      a,76h                                          ;#397D: 3E 76
+        LOAD_HIGH_VRAM_WRITE a, 3618h                          ;#397D: 3E 76
         out     (99h),a                                        ;#397F: D3 99
         ei                                                     ;#3981: FB
         ld      bc,0D0h                                        ;#3982: 01 D0 00
@@ -10046,10 +10059,9 @@ VIEW_AXIS_RIGHT:
 ORTHONORMALIZE:
         ; Re-derive the orientation axes via cross products to keep ORIENT_MATRIX tidy
         ; Orthonormalise ORIENT_MATRIX, gated by the counter at ORIENT_RENORM_COUNTER
-        ; (>=0C8h). Each
-        ; new axis component is a cross-product term: MULTIPLY two matrix components,
-        ; MULTIPLY the other pair, subtract (sbc hl,de) for a_i*b_j - a_j*b_i, then
-        ; store sign-magnitude. Keeps the rotation basis orthogonal as it drifts.
+        ; (>=0C8h). Each new axis component is a cross-product term: MULTIPLY two matrix
+        ; components, MULTIPLY the other pair, subtract (sbc hl,de) for a_i*b_j - a_j*b_i,
+        ; then store sign-magnitude. Keeps the rotation basis orthogonal as it drifts.
         ld      hl,ORIENT_RENORM_COUNTER                       ;#4503: 21 E8 F7
         ld      a,(hl)                                         ;#4506: 7E
         cp      0C8h                                           ;#4507: FE C8
@@ -11503,15 +11515,15 @@ GALAXY_CHART_MARKED:
 DRAW_CHART_OVERLAY:
         ; Blit the chart's fixed overlay graphic + a 4-byte VRAM block (after the dots)
         di                                                     ;#4D8A: F3
-        ld      a,80h                                          ;#4D8B: 3E 80
+        LOAD_LOW_VRAM_WRITE a, 3880h                           ;#4D8B: 3E 80
         out     (99h),a                                        ;#4D8D: D3 99
-        ld      a,78h                                          ;#4D8F: 3E 78
+        LOAD_HIGH_VRAM_WRITE a, 3880h                          ;#4D8F: 3E 78
         out     (99h),a                                        ;#4D91: D3 99
         ld      hl,CHART_OVERLAY_BLIT                          ;#4D93: 21 47 56
         call    VRAM_BLIT_RUNS                                 ;#4D96: CD B9 39
-        ld      a,10h                                          ;#4D99: 3E 10
+        LOAD_LOW_VRAM_WRITE a, 1B10h                           ;#4D99: 3E 10
         out     (99h),a                                        ;#4D9B: D3 99
-        ld      a,5Bh                                          ;#4D9D: 3E 5B
+        LOAD_HIGH_VRAM_WRITE a, 1B10h                          ;#4D9D: 3E 5B
         out     (99h),a                                        ;#4D9F: D3 99
         ld      hl,CHART_OVERLAY_GFX                           ;#4DA1: 21 58 56
         ld      b,4                                            ;#4DA4: 06 04
@@ -11587,9 +11599,9 @@ DRAW_PLANET_MARKER_PLOT_LOOP:
         pop     bc                                             ;#4E15: C1
         djnz    DRAW_PLANET_MARKER_PLOT_LOOP                   ;#4E16: 10 D6
         di                                                     ;#4E18: F3
-        ld      a,0                                            ;#4E19: 3E 00
+        LOAD_LOW_VRAM_WRITE a, 3800h                           ;#4E19: 3E 00
         out     (99h),a                                        ;#4E1B: D3 99
-        ld      a,78h                                          ;#4E1D: 3E 78
+        LOAD_HIGH_VRAM_WRITE a, 3800h                          ;#4E1D: 3E 78
         out     (99h),a                                        ;#4E1F: D3 99
         ld      hl,SCREEN_BUFFER                               ;#4E21: 21 00 D6
         ld      de,4                                           ;#4E24: 11 04 00
@@ -11633,9 +11645,9 @@ DRAW_PLANET_MARKER_BLIT_BYTE:
 DRAW_CHART_MARKER:
         ; Draw corner-marker sprites around OBJ_CENTER_X/Y (chart cursor/system)
         di                                                     ;#4E4D: F3
-        ld      a,0                                            ;#4E4E: 3E 00
+        LOAD_LOW_VRAM_WRITE a, 1B00h                           ;#4E4E: 3E 00
         out     (99h),a                                        ;#4E50: D3 99
-        ld      a,5Bh                                          ;#4E52: 3E 5B
+        LOAD_HIGH_VRAM_WRITE a, 1B00h                          ;#4E52: 3E 5B
         out     (99h),a                                        ;#4E54: D3 99
         ld      d,0                                            ;#4E56: 16 00
         call    MARKER_X_LEFT                                  ;#4E58: CD 86 4E
@@ -13460,7 +13472,7 @@ PRINT_GOOD_NAME_SCALE_LOOP:
         push    de                                             ;#5B67: D5
         or      a                                              ;#5B68: B7
         ex      de,hl                                          ;#5B69: EB
-        ld      bc,3E8h                                        ;#5B6A: 01 E8 03
+        ld      bc,1000                                        ;#5B6A: 01 E8 03
         sbc     hl,bc                                          ;#5B6D: ED 42
         ex      de,hl                                          ;#5B6F: EB
         ld      bc,0                                           ;#5B70: 01 00 00
@@ -14677,9 +14689,9 @@ DRAW_FLIGHT_HEADER_PRINT:
         push    af                                             ;#62C2: F5
         rst     RST_PRINT_INDEXED                              ;#62C3: D7
         di                                                     ;#62C4: F3
-        ld      a,90h                                          ;#62C5: 3E 90
+        LOAD_LOW_VRAM_WRITE a, 2590h                           ;#62C5: 3E 90
         out     (99h),a                                        ;#62C7: D3 99
-        ld      a,65h                                          ;#62C9: 3E 65
+        LOAD_HIGH_VRAM_WRITE a, 2590h                          ;#62C9: 3E 65
         out     (99h),a                                        ;#62CB: D3 99
         pop     af                                             ;#62CD: F1
         or      a                                              ;#62CE: B7
@@ -14900,15 +14912,15 @@ REBUILD_FLIGHT_VIEW:
         ld      b,20h                                          ;#6405: 06 20
         di                                                     ;#6407: F3
         call    VRAM_FILL_DF                                   ;#6408: CD 42 39
-        ld      a,80h                                          ;#640B: 3E 80
+        LOAD_LOW_VRAM_WRITE a, 3880h                           ;#640B: 3E 80
         out     (99h),a                                        ;#640D: D3 99
-        ld      a,78h                                          ;#640F: 3E 78
+        LOAD_HIGH_VRAM_WRITE a, 3880h                          ;#640F: 3E 78
         out     (99h),a                                        ;#6411: D3 99
         ld      hl,FLIGHT_VIEW_BLIT_A                          ;#6413: 21 C7 6E
         call    VRAM_BLIT_RUNS                                 ;#6416: CD B9 39
-        ld      a,0C0h                                         ;#6419: 3E C0
+        LOAD_LOW_VRAM_WRITE a, 38C0h                           ;#6419: 3E C0
         out     (99h),a                                        ;#641B: D3 99
-        ld      a,78h                                          ;#641D: 3E 78
+        LOAD_HIGH_VRAM_WRITE a, 38C0h                          ;#641D: 3E 78
         out     (99h),a                                        ;#641F: D3 99
         ld      hl,FLIGHT_VIEW_BLIT_B                          ;#6421: 21 D4 6E
         call    VRAM_BLIT_RUNS                                 ;#6424: CD B9 39
@@ -16061,16 +16073,16 @@ DRAW_STATION_INDICATOR:
         dec     a                                              ;#6AE2: 3D
         jr      nz,DRAW_STATION_INDICATOR_ERASE                ;#6AE3: 20 20
         di                                                     ;#6AE5: F3
-        ld      a,0A0h                                         ;#6AE6: 3E A0
+        LOAD_LOW_VRAM_WRITE a, 16A0h                           ;#6AE6: 3E A0
         out     (99h),a                                        ;#6AE8: D3 99
-        ld      a,56h                                          ;#6AEA: 3E 56
+        LOAD_HIGH_VRAM_WRITE a, 16A0h                          ;#6AEA: 3E 56
         out     (99h),a                                        ;#6AEC: D3 99
         ld      hl,STATION_INDICATOR                           ;#6AEE: 21 FF 6E
         ld      b,8                                            ;#6AF1: 06 08
         call    WRITE_VRAM_BLOCK                               ;#6AF3: CD 30 38
-        ld      a,0A0h                                         ;#6AF6: 3E A0
+        LOAD_LOW_VRAM_WRITE a, 17A0h                           ;#6AF6: 3E A0
         out     (99h),a                                        ;#6AF8: D3 99
-        ld      a,57h                                          ;#6AFA: 3E 57
+        LOAD_HIGH_VRAM_WRITE a, 17A0h                          ;#6AFA: 3E 57
         out     (99h),a                                        ;#6AFC: D3 99
         ld      b,4                                            ;#6AFE: 06 04
         call    WRITE_VRAM_BLOCK                               ;#6B00: CD 30 38
@@ -16096,16 +16108,16 @@ ECM_PULSE:
         or      a                                              ;#6B18: B7
         jr      z,ECM_PULSE_TIMER_ZERO                         ;#6B19: 28 20
         di                                                     ;#6B1B: F3
-        ld      a,50h                                          ;#6B1C: 3E 50
+        LOAD_LOW_VRAM_WRITE a, SHOW_SUPERNOVA_MSG_EXIT         ;#6B1C: 3E 50
         out     (99h),a                                        ;#6B1E: D3 99
-        ld      a,56h                                          ;#6B20: 3E 56
+        LOAD_HIGH_VRAM_WRITE a, SHOW_SUPERNOVA_MSG_EXIT        ;#6B20: 3E 56
         out     (99h),a                                        ;#6B22: D3 99
         ld      hl,ECM_INDICATOR                               ;#6B24: 21 0B 6F
         ld      b,8                                            ;#6B27: 06 08
         call    WRITE_VRAM_BLOCK                               ;#6B29: CD 30 38
-        ld      a,50h                                          ;#6B2C: 3E 50
+        LOAD_LOW_VRAM_WRITE a, 1750h                           ;#6B2C: 3E 50
         out     (99h),a                                        ;#6B2E: D3 99
-        ld      a,57h                                          ;#6B30: 3E 57
+        LOAD_HIGH_VRAM_WRITE a, 1750h                          ;#6B30: 3E 57
         out     (99h),a                                        ;#6B32: D3 99
         ld      b,4                                            ;#6B34: 06 04
         call    WRITE_VRAM_BLOCK                               ;#6B36: CD 30 38
@@ -16152,9 +16164,9 @@ DRAW_MISSILE_INDICATORS:
         ; Draw 4 dashboard missile slots, coloured by MISSILE_COUNT and MISSILE_STATE
         call    GUARD_VRAM_WRITE                               ;#6B6E: CD 9E 6C
         di                                                     ;#6B71: F3
-        ld      a,10h                                          ;#6B72: 3E 10
+        LOAD_LOW_VRAM_WRITE a, 1B10h                           ;#6B72: 3E 10
         out     (99h),a                                        ;#6B74: D3 99
-        ld      a,5Bh                                          ;#6B76: 3E 5B
+        LOAD_HIGH_VRAM_WRITE a, 1B10h                          ;#6B76: 3E 5B
         out     (99h),a                                        ;#6B78: D3 99
         ei                                                     ;#6B7A: FB
         ; missile-block data bytes (c steps +6 per slot)
@@ -16538,14 +16550,14 @@ SET_VIEW_LASER_LOOKUP:
         ld      h,(hl)                                         ;#6D9B: 66
         ld      l,a                                            ;#6D9C: 6F
         di                                                     ;#6D9D: F3
-        ld      a,0                                            ;#6D9E: 3E 00
+        LOAD_LOW_VRAM_WRITE a, 3800h                           ;#6D9E: 3E 00
         out     (99h),a                                        ;#6DA0: D3 99
-        ld      a,78h                                          ;#6DA2: 3E 78
+        LOAD_HIGH_VRAM_WRITE a, 3800h                          ;#6DA2: 3E 78
         out     (99h),a                                        ;#6DA4: D3 99
         call    VRAM_BLIT_RUNS                                 ;#6DA6: CD B9 39
-        ld      a,0                                            ;#6DA9: 3E 00
+        LOAD_LOW_VRAM_WRITE a, 1B00h                           ;#6DA9: 3E 00
         out     (99h),a                                        ;#6DAB: D3 99
-        ld      a,5Bh                                          ;#6DAD: 3E 5B
+        LOAD_HIGH_VRAM_WRITE a, 1B00h                          ;#6DAD: 3E 5B
         out     (99h),a                                        ;#6DAF: D3 99
         ld      bc,3870h                                       ;#6DB1: 01 70 38
         ld      d,0                                            ;#6DB4: 16 00
@@ -16705,10 +16717,10 @@ LASER_SIGHT_3:
 
 EQUIP_SCAN_TABLE:
         ; SCAN_FITTED_EQUIP indexed table (hl=EQUIP_SCAN_TABLE + de; from 6D89h)
-        LASER_VIEW_PARAMS 5, 5, 2, LASER_SIGHT_0               ;#6EB3: 05 05 02 EB 6D
-        LASER_VIEW_PARAMS 4, 10, 6, LASER_SIGHT_1              ;#6EB8: 04 0A 06 1A 6E
-        LASER_VIEW_PARAMS 2, 5, 7, LASER_SIGHT_2               ;#6EBD: 02 05 07 47 6E
-        LASER_VIEW_PARAMS 0, 10, 13, LASER_SIGHT_3             ;#6EC2: 00 0A 0D 80 6E
+        LASER_VIEW_PARAMS fire=5, power=5, blit=2, sight=LASER_SIGHT_0  ;#6EB3: 05 05 02 EB 6D
+        LASER_VIEW_PARAMS fire=4, power=10, blit=6, sight=LASER_SIGHT_1  ;#6EB8: 04 0A 06 1A 6E
+        LASER_VIEW_PARAMS fire=2, power=5, blit=7, sight=LASER_SIGHT_2  ;#6EBD: 02 05 07 47 6E
+        LASER_VIEW_PARAMS fire=0, power=10, blit=13, sight=LASER_SIGHT_3  ;#6EC2: 00 0A 0D 80 6E
 
 FLIGHT_VIEW_BLIT_A:
         ; VRAM_BLIT_RUNS run-list for REBUILD_FLIGHT_VIEW (from 6413h)
@@ -16842,7 +16854,7 @@ INIT_GAME:
         ld      b,18h                                          ;#6FB6: 06 18
 INSTALL_VECTORS_LOOP:
         ; Write a C3 jp + target into each 8-byte page-0 slot (RST area)
-        ld      a,0C3h                                         ;#6FB8: 3E C3
+        ld      a,Z80_JP                                       ;#6FB8: 3E C3
         ld      (de),a                                         ;#6FBA: 12
         inc     de                                             ;#6FBB: 13
         ldi                                                    ;#6FBC: ED A0
@@ -16915,7 +16927,7 @@ INIT_STARDUST_LOOP_STORE:
         or      2                                              ;#7038: F6 02
         ld      (RG1SAV),a                                     ;#703A: 32 E0 F3
         out     (99h),a                                        ;#703D: D3 99
-        ld      a,81h                                          ;#703F: 3E 81
+        LOAD_VDP_REGISTER a, 1                                 ;#703F: 3E 81
         out     (99h),a                                        ;#7041: D3 99
         ei                                                     ;#7043: FB
         ret                                                    ;#7044: C9
@@ -17022,14 +17034,14 @@ SCREEN_OFF:
         push    af                                             ;#70EC: F5
         and     0BFh                                           ;#70ED: E6 BF
         out     (99h),a                                        ;#70EF: D3 99
-        ld      a,81h                                          ;#70F1: 3E 81
+        LOAD_VDP_REGISTER a, 1                                 ;#70F1: 3E 81
         out     (99h),a                                        ;#70F3: D3 99
         ld      a,0FFh                                         ;#70F5: 3E FF
         ld      (REDRAW_FLAG),a                                ;#70F7: 32 9E EF
-        ld      a,0                                            ;#70FA: 3E 00
+        LOAD_LOW_VRAM_WRITE a, 0h                              ;#70FA: 3E 00
         di                                                     ;#70FC: F3
         out     (99h),a                                        ;#70FD: D3 99
-        ld      a,40h                                          ;#70FF: 3E 40
+        LOAD_HIGH_VRAM_WRITE a, 0h                             ;#70FF: 3E 40
         out     (99h),a                                        ;#7101: D3 99
         ei                                                     ;#7103: FB
         ld      c,18h                                          ;#7104: 0E 18
@@ -17039,10 +17051,10 @@ SCREEN_OFF:
         ld      (REDRAW_FLAG),a                                ;#710C: 32 9E EF
         ld      a,0FFh                                         ;#710F: 3E FF
         ld      (REDRAW_FLAG),a                                ;#7111: 32 9E EF
-        ld      a,0                                            ;#7114: 3E 00
+        LOAD_LOW_VRAM_WRITE a, 2000h                           ;#7114: 3E 00
         di                                                     ;#7116: F3
         out     (99h),a                                        ;#7117: D3 99
-        ld      a,60h                                          ;#7119: 3E 60
+        LOAD_HIGH_VRAM_WRITE a, 2000h                          ;#7119: 3E 60
         out     (99h),a                                        ;#711B: D3 99
         ei                                                     ;#711D: FB
         ld      c,18h                                          ;#711E: 0E 18
@@ -17055,7 +17067,7 @@ SCREEN_OFF:
         pop     af                                             ;#712F: F1
         di                                                     ;#7130: F3
         out     (99h),a                                        ;#7131: D3 99
-        ld      a,81h                                          ;#7133: 3E 81
+        LOAD_VDP_REGISTER a, 1                                 ;#7133: 3E 81
         out     (99h),a                                        ;#7135: D3 99
         ei                                                     ;#7137: FB
         ret                                                    ;#7138: C9
@@ -17067,7 +17079,7 @@ REDRAW_FLIGHT_VRAM:
         push    af                                             ;#713D: F5
         and     0BFh                                           ;#713E: E6 BF
         out     (99h),a                                        ;#7140: D3 99
-        ld      a,81h                                          ;#7142: 3E 81
+        LOAD_VDP_REGISTER a, 1                                 ;#7142: 3E 81
         out     (99h),a                                        ;#7144: D3 99
         ld      hl,(RLE_SCREEN_PTR)                            ;#7146: 2A 40 F7
         call    BLIT_RLE_SCREEN                                ;#7149: CD 0E 39
@@ -17081,7 +17093,7 @@ REDRAW_FLIGHT_VRAM_RESTORE:
         pop     af                                             ;#7157: F1
         di                                                     ;#7158: F3
         out     (99h),a                                        ;#7159: D3 99
-        ld      a,81h                                          ;#715B: 3E 81
+        LOAD_VDP_REGISTER a, 1                                 ;#715B: 3E 81
         out     (99h),a                                        ;#715D: D3 99
         ei                                                     ;#715F: FB
         ret                                                    ;#7160: C9
@@ -17130,9 +17142,8 @@ DEFAULT_COMMANDER_TEMPLATE:
         ; +79 4   CLOCK (F742..CLOCK_DAYS: sec/min/hr/day)
         ; +7D 3   pad — not in COMMANDER_FIELD_MAP; the MSX format has no checksum
         ; +11 block: FUEL_LEVEL fuel/LY, MISSILE_COUNT, ECM_FITTED, FUEL_SCOOP_FITTED
-        ; FUEL_SCOOP,
-        ; ESCAPE_POD_FITTED ESCAPE_POD, ENERGY_BOMB_FITTED ENERGY_BOMB, ENERGY_UNIT_FITTED
-        ; ENERGY_UNIT, DOCKING_FITTED DOCKING, GALACTIC_FITTED
+        ; FUEL_SCOOP, ESCAPE_POD_FITTED ESCAPE_POD, ENERGY_BOMB_FITTED ENERGY_BOMB,
+        ; ENERGY_UNIT_FITTED, ENERGY_UNIT, DOCKING_FITTED DOCKING, GALACTIC_FITTED
         ; GALACTIC, MISSION1_REWARDED, CLOAK_FITTED CLOAK.
         dh      "004A5A480253B70703E80300002D3101"             ;#7172: 00 4A 5A 48 02 53 B7 07 03 E8 03 00 00 2D 31 01
         dh      "FF460300008180000000000000808000"             ;#7182: FF 46 03 00 00 81 80 00 00 00 00 00 00 80 80 00
@@ -17216,9 +17227,8 @@ SKIP_CURSOR_BLINK_ECM_STORE:
 ISR_PERIODIC:
         ; ISR tick: game clock + sound channels, then WARNING_LEVEL check
         ; Per-frame service chain: UPDATE_GAME_CLOCK, UPDATE_SOUND_CHANNELS, then
-        ; view-gated
-        ; work (DRAW_LINE_LIST/PULSE_SPEED_BAR/SCAN_CONFIGURED_KEY/SCAN_INPUT) — followed
-        ; in later cycles.
+        ; view-gated work (DRAW_LINE_LIST/PULSE_SPEED_BAR/SCAN_CONFIGURED_KEY/SCAN_INPUT),
+        ; followed in later cycles.
         call    UPDATE_GAME_CLOCK                              ;#7256: CD 9D 72
         call    UPDATE_SOUND_CHANNELS                          ;#7259: CD 45 76
         ld      a,(WARNING_LEVEL)                              ;#725C: 3A 0C E9
@@ -17326,9 +17336,9 @@ WARNING_FLASH:
         ld      a,(WARNING_LEVEL)                              ;#72F5: 3A 0C E9
         or      a                                              ;#72F8: B7
         jr      z,WARNING_FLASH_DONE                           ;#72F9: 28 16
-        ld      a,90h                                          ;#72FB: 3E 90
+        LOAD_LOW_VRAM_WRITE a, 2590h                           ;#72FB: 3E 90
         out     (99h),a                                        ;#72FD: D3 99
-        ld      a,65h                                          ;#72FF: 3E 65
+        LOAD_HIGH_VRAM_WRITE a, 2590h                          ;#72FF: 3E 65
         out     (99h),a                                        ;#7301: D3 99
         ld      hl,WARNING_FLASH_COLOR                         ;#7303: 21 0E E9
         ld      a,(hl)                                         ;#7306: 7E
@@ -17470,9 +17480,9 @@ STEP_CURSOR_ANIM_DONE:
 
 SET_CURSOR_SPRITE_POS:
         ; Write CHART_CURSOR_POS (y,x) to the cursor sprite's VRAM attribute
-        ld      a,10h                                          ;#73A6: 3E 10
+        LOAD_LOW_VRAM_WRITE a, 1B10h                           ;#73A6: 3E 10
         out     (99h),a                                        ;#73A8: D3 99
-        ld      a,5Bh                                          ;#73AA: 3E 5B
+        LOAD_HIGH_VRAM_WRITE a, 1B10h                          ;#73AA: 3E 5B
         out     (99h),a                                        ;#73AC: D3 99
         ld      hl,(CHART_CURSOR_POS)                          ;#73AE: 2A 09 E7
         ld      a,h                                            ;#73B1: 7C
@@ -17544,10 +17554,10 @@ CURSOR_KEY_MAP:
 
 CURSOR_ANIM_TABLE:
         ; Crosshair anim records: sweep CHART_CURSOR_POS to edges (STEP_CURSOR_ANIM)
-        CURSOR_MOVE ptr=CHART_CURSOR_POS+1, delta=0FF00h       ;#73FC: 0A E7 00 FF
-        CURSOR_MOVE ptr=CHART_CURSOR_POS+1, delta=019Fh        ;#7400: 0A E7 9F 01
-        CURSOR_MOVE ptr=CHART_CURSOR_POS, delta=0FF11h         ;#7404: 09 E7 11 FF
-        CURSOR_MOVE ptr=CHART_CURSOR_POS, delta=01E0h          ;#7408: 09 E7 E0 01
+        CURSOR_MOVE ptr=CHART_CURSOR_POS+1, delta=-256         ;#73FC: 0A E7 00 FF
+        CURSOR_MOVE ptr=CHART_CURSOR_POS+1, delta=415          ;#7400: 0A E7 9F 01
+        CURSOR_MOVE ptr=CHART_CURSOR_POS, delta=-239           ;#7404: 09 E7 11 FF
+        CURSOR_MOVE ptr=CHART_CURSOR_POS, delta=480            ;#7408: 09 E7 E0 01
 
 SILENCE_SOUND_CHANNEL:
         ; Reset a sound channel: PSG mixer reg7, zero amplitude + active state
@@ -18132,10 +18142,10 @@ SFX_WRITE_INDEXED_TONE:
 SFX_KEY_CLICK:
         ; key-click sound (SOUND_EFFECT_TABLE[0]; TRIGGER_SOUND 0)
         call    PROCESS_INLINE_SFX                             ;#770B: CD 3F 75
-        SFX_SET_TONE 64h, 00h                                  ;#770E: 02 64 00
+        SFX_SET_TONE 064h                                      ;#770E: 02 64 00
         SFX_SET_DURATION 02h                                   ;#7711: 04 02
         SFX_SET_SEQPTR SFX_DURATION_TICK                       ;#7713: 00 A6 74
-        SFX_SET_ENVELOPE 0C8h, 00h, 01h                        ;#7716: 09 C8 00 01
+        SFX_SET_ENVELOPE 0C8h, 01h                             ;#7716: 09 C8 00 01
         SFX_JUMP                                               ;#771A: 07
         jp      COMMIT_SOUND                                   ;#771B: C3 05 75
 
@@ -18143,7 +18153,7 @@ SFX_BLIP:
         ; countdown/scanner blip (table[1]; INTERRUPT_HANDLER, STORE_PROJ)
         call    PROCESS_INLINE_SFX                             ;#771E: CD 3F 75
         SFX_SET_VOLUME 0Ch                                     ;#7721: 03 0C
-        SFX_SET_TONE 32h, 00h                                  ;#7723: 02 32 00
+        SFX_SET_TONE 032h                                      ;#7723: 02 32 00
         SFX_SET_DURATION 0Ah                                   ;#7726: 04 0A
         SFX_SET_SEQPTR SFX_DURATION_TICK                       ;#7728: 00 A6 74
         SFX_JUMP                                               ;#772B: 07
@@ -18178,8 +18188,8 @@ SFX_NOISE_RANDOM:
 SFX_LASER:
         ; laser fire / zap (table[3]; FIRE_LASER)
         call    PROCESS_INLINE_SFX                             ;#7758: CD 3F 75
-        SFX_SET_ENVELOPE 10h, 00h, 08h                         ;#775B: 09 10 00 08
-        SFX_SET_TONE 0Fh, 00h                                  ;#775F: 02 0F 00
+        SFX_SET_ENVELOPE 010h, 08h                             ;#775B: 09 10 00 08
+        SFX_SET_TONE 00Fh                                      ;#775F: 02 0F 00
         SFX_SET_DURATION 11h                                   ;#7762: 04 11
         SFX_SET_SEQPTR SFX_TONE_RISE2                          ;#7764: 00 6B 77
         SFX_JUMP                                               ;#7767: 07
@@ -18204,7 +18214,7 @@ SFX_HIT:
         SFX_SET_VOLUME 0Dh                                     ;#7782: 03 0D
         SFX_SET_SEQPTR SFX_NOISE_FROM_TONE                     ;#7784: 00 91 77
         SFX_SET_DONEFLAG SFX_NOISE_DONE                        ;#7787: 01 15 E9
-        SFX_SET_TONE 00h, 00h                                  ;#778A: 02 00 00
+        SFX_SET_TONE 000h                                      ;#778A: 02 00 00
         SFX_JUMP                                               ;#778D: 07
         jp      COMMIT_SOUND                                   ;#778E: C3 05 75
 
@@ -18224,7 +18234,7 @@ SFX_WARNING:
         ; warning klaxon (table[5]; ISR_PERIODIC WARNING_LEVEL)
         call    PROCESS_INLINE_SFX                             ;#77A2: CD 3F 75
         SFX_SET_VOLUME 09h                                     ;#77A5: 03 09
-        SFX_SET_TONE 2Ch, 01h                                  ;#77A7: 02 2C 01
+        SFX_SET_TONE 12Ch                                      ;#77A7: 02 2C 01
         SFX_SET_SEQPTR SFX_TONE_SWEEP                          ;#77AA: 00 B4 77
         SFX_SET_DONEFLAG SFX_TONE_DONE                         ;#77AD: 01 16 E9
         SFX_JUMP                                               ;#77B0: 07
@@ -18247,7 +18257,7 @@ SFX_BEEP:
         ; Common UI beep/alert (id 6; PLAY_BEEP helper jumps here)
         call    PROCESS_INLINE_SFX                             ;#77CA: CD 3F 75
         SFX_SET_VOLUME 0Ch                                     ;#77CD: 03 0C
-        SFX_SET_TONE 00h, 02h                                  ;#77CF: 02 00 02
+        SFX_SET_TONE 200h                                      ;#77CF: 02 00 02
         SFX_SET_DURATION 83h                                   ;#77D2: 04 83
         SFX_SET_SEQPTR SFX_DURATION_RELOAD                     ;#77D4: 00 DB 77
         SFX_JUMP                                               ;#77D7: 07
@@ -18295,7 +18305,7 @@ SFX_ECM:
         ; ECM pulse (table[8]; FIRE_ECM)
         call    PROCESS_INLINE_SFX                             ;#7815: CD 3F 75
         SFX_SET_VOLUME 0Ch                                     ;#7818: 03 0C
-        SFX_SET_TONE 64h, 00h                                  ;#781A: 02 64 00
+        SFX_SET_TONE 064h                                      ;#781A: 02 64 00
         SFX_SET_MODE 14h                                       ;#781D: 05 14
         SFX_SET_SEQPTR SFX_TONE_MODE_STEP                      ;#781F: 00 2B 78
         SFX_JUMP                                               ;#7822: 07
@@ -18372,7 +18382,7 @@ SFX_DURATION_SUB4:
 SFX_IN_SYSTEM_JUMP:
         ; In-system jump whoosh (id 10; JUMP_IN_SYSTEM)
         call    PROCESS_INLINE_SFX                             ;#7892: CD 3F 75
-        SFX_SET_TONE 12h, 00h                                  ;#7895: 02 12 00
+        SFX_SET_TONE 012h                                      ;#7895: 02 12 00
         SFX_SET_DURATION 06h                                   ;#7898: 04 06
         SFX_SET_STEP_COUNT 0Ah                                 ;#789A: 06 0A
         SFX_SET_MODE 02h                                       ;#789C: 05 02
@@ -18459,8 +18469,8 @@ SFX_NOISE_FROM_DURATION:
 SFX_HYPERSPACE_JUMP:
         ; hyperspace jump (table[12]; EXECUTE_HYPERSPACE)
         call    PROCESS_INLINE_SFX                             ;#7926: CD 3F 75
-        SFX_SET_ENVELOPE 07h, 00h, 08h                         ;#7929: 09 07 00 08
-        SFX_SET_TONE 0AAh, 00h                                 ;#792D: 02 AA 00
+        SFX_SET_ENVELOPE 007h, 08h                             ;#7929: 09 07 00 08
+        SFX_SET_TONE 0AAh                                      ;#792D: 02 AA 00
         SFX_SET_DURATION 55h                                   ;#7930: 04 55
         SFX_SET_MODE 26h                                       ;#7932: 05 26
         SFX_SET_SEQPTR SFX_TONE_RISE1                          ;#7934: 00 3B 79
@@ -18500,7 +18510,7 @@ SFX_PICKUP:
         ; cargo pickup (table[13]; PICKUP_COMPLETE)
         call    PROCESS_INLINE_SFX                             ;#7977: CD 3F 75
         SFX_SET_VOLUME 0Ch                                     ;#797A: 03 0C
-        SFX_SET_TONE 50h, 00h                                  ;#797C: 02 50 00
+        SFX_SET_TONE 050h                                      ;#797C: 02 50 00
         SFX_SET_DURATION 0Fh                                   ;#797F: 04 0F
         SFX_SET_MODE 02h                                       ;#7981: 05 02
         SFX_SET_SEQPTR SFX_FADE_STEP                           ;#7983: 00 8A 79
@@ -20449,9 +20459,9 @@ DRAW_COMPASS_PLOT:
         ; DRAW_COMPASS: dot colour chosen -> write the dot pair to VRAM
         ld      d,18h                                          ;#8644: 16 18
         di                                                     ;#8646: F3
-        ld      a,20h                                          ;#8647: 3E 20
+        LOAD_LOW_VRAM_WRITE a, 1B20h                           ;#8647: 3E 20
         out     (99h),a                                        ;#8649: D3 99
-        ld      a,5Bh                                          ;#864B: 3E 5B
+        LOAD_HIGH_VRAM_WRITE a, 1B20h                          ;#864B: 3E 5B
         out     (99h),a                                        ;#864D: D3 99
         call    VRAM_WRITE_PAIR                                ;#864F: CD A4 39
         ei                                                     ;#8652: FB
@@ -22149,12 +22159,12 @@ SHOW_NEAREST_SYSTEM_FIND:
         ld      (DISPLAYED_SYSTEM),a                           ;#9135: 32 A2 EF
         ld      hl,LAYOUT_NEAREST_SYS                          ;#9138: 21 4A 9A
         call    DRAW_VIEW_HEADER                               ;#913B: CD D3 90
-        ld      bc,0F0Bh                                       ;#913E: 01 0B 0F
+        ld      bc,pair(0Fh, 0Bh)                              ;#913E: 01 0B 0F
         ld      hl,LAYOUT_CONSTRICTOR                          ;#9141: 21 83 94
         ld      a,(VIEW_MODE)                                  ;#9144: 3A 3D E9
         cp      " "                                            ;#9147: FE 20
         jr      nz,SHOW_NEAREST_SYSTEM_LAYOUT                  ;#9149: 20 06
-        ld      bc,50Bh                                        ;#914B: 01 0B 05
+        ld      bc,pair(05h, 0Bh)                              ;#914B: 01 0B 05
         ld      hl,LAYOUT_NAVY_BRIEF                           ;#914E: 21 DA 96
 SHOW_NEAREST_SYSTEM_LAYOUT:
         ; SHOW_NEAREST_SYSTEM: set cursor + print the system layout
